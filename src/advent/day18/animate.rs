@@ -42,9 +42,10 @@ enum Tok {
 /// How a token is being highlighted in the current frame.
 #[derive(Clone, Copy, PartialEq)]
 enum Hi {
-    Target,   // the pair about to explode / the number about to split
-    Neighbor, // a regular number receiving an exploded value
-    Result,   // the freshly produced 0 (explode) or pair (split)
+    Target,        // the pair about to explode / the number about to split
+    Neighbor(i64), // a regular number about to receive an exploded value (carries the amount)
+    Received(i64), // a regular number that JUST received an exploded value (carries the amount)
+    Result,        // the freshly produced 0 (explode) or pair (split)
 }
 
 // Frame timings (milliseconds). Tweak to taste.
@@ -119,6 +120,11 @@ fn animate_with(filename: &str, max_lines: usize, render: fn(&[Tok], &str, &str,
         );
         sleep(Duration::from_millis(CONCAT_MS));
 
+        // Nodes that received an exploded value in the MOST RECENT explode. They
+        // stay highlighted across frames until the next explode replaces the set; a
+        // split remaps their indices so they keep pointing at the same numbers.
+        let mut last_added: Vec<(usize, i64)> = Vec::new();
+
         // Reduce: explode first, else split, one operation per pair of frames.
         let mut ops: u64 = 0;
         loop {
@@ -127,23 +133,36 @@ fn animate_with(filename: &str, max_lines: usize, render: fn(&[Tok], &str, &str,
                 total_ops += 1;
                 let header = format!("add {}/{total}  ·  op {ops}", li + 1);
 
-                // Before: show the doomed pair and the neighbors it feeds.
+                // Before: the doomed pair (yellow) + neighbors it will feed (green),
+                // with the previous add still held highlighted underneath.
                 let mut hi = Vec::new();
                 for k in op.open..op.open + 5 {
                     hi.push((k, Hi::Target));
                 }
                 if let Some(l) = op.left {
-                    hi.push((l, Hi::Neighbor));
+                    hi.push((l, Hi::Neighbor(op.a)));
                 }
                 if let Some(r) = op.right {
-                    hi.push((r, Hi::Neighbor));
+                    hi.push((r, Hi::Neighbor(op.b)));
                 }
+                push_persisted(&mut hi, &last_added);
                 render(&acc, &header, "explode", &info, &hi);
                 sleep(Duration::from_millis(OP_MS));
 
-                // After: the pair collapsed to 0.
+                // After: the pair collapses to 0. The neighbors that JUST received a
+                // value become the new persistent highlight set (the right index shifts
+                // by -4 because the 5-token pair splices down to a single 0).
                 apply_explode(&mut acc, &op);
-                render(&acc, &header, "exploded", &info, &[(op.open, Hi::Result)]);
+                last_added.clear();
+                if let Some(l) = op.left {
+                    last_added.push((l, op.a));
+                }
+                if let Some(r) = op.right {
+                    last_added.push((r - 4, op.b));
+                }
+                let mut hi = vec![(op.open, Hi::Result)];
+                push_persisted(&mut hi, &last_added);
+                render(&acc, &header, "exploded", &info, &hi);
                 sleep(Duration::from_millis(OP_MS));
                 continue;
             }
@@ -152,13 +171,24 @@ fn animate_with(filename: &str, max_lines: usize, render: fn(&[Tok], &str, &str,
                 total_ops += 1;
                 let header = format!("add {}/{total}  ·  op {ops}", li + 1);
 
-                // Before: highlight the number about to split.
-                render(&acc, &header, "split", &info, &[(op.idx, Hi::Target)]);
+                // Before: highlight the number about to split (held set shown under).
+                let mut hi = vec![(op.idx, Hi::Target)];
+                push_persisted(&mut hi, &last_added);
+                render(&acc, &header, "split", &info, &hi);
                 sleep(Duration::from_millis(OP_MS));
 
-                // After: the new pair occupies idx..idx+5.
+                // After: the new pair occupies idx..idx+5. Remap the held set through
+                // the split (one token becomes five: indices past idx shift by +4;
+                // the split number itself changed, so it drops out of the set).
                 apply_split(&mut acc, &op);
-                let hi: Vec<_> = (op.idx..op.idx + 5).map(|k| (k, Hi::Result)).collect();
+                last_added.retain(|&(p, _)| p != op.idx);
+                for (p, _) in last_added.iter_mut() {
+                    if *p > op.idx {
+                        *p += 4;
+                    }
+                }
+                let mut hi: Vec<_> = (op.idx..op.idx + 5).map(|k| (k, Hi::Result)).collect();
+                push_persisted(&mut hi, &last_added);
                 render(&acc, &header, "split done", &info, &hi);
                 sleep(Duration::from_millis(OP_MS));
                 continue;
@@ -166,12 +196,15 @@ fn animate_with(filename: &str, max_lines: usize, render: fn(&[Tok], &str, &str,
             break;
         }
 
+        // Settled: keep the last add's nodes highlighted so the final change stays visible.
+        let mut hi = Vec::new();
+        push_persisted(&mut hi, &last_added);
         render(
             &acc,
             &format!("add {}/{total}  ·  reduced ({ops} ops)", li + 1),
             "settled",
             &info,
-            &[],
+            &hi,
         );
         sleep(Duration::from_millis(SETTLE_MS));
     }
@@ -185,6 +218,16 @@ fn animate_with(filename: &str, max_lines: usize, render: fn(&[Tok], &str, &str,
         "Magnitude: {}   (total reduce operations: {total_ops})",
         magnitude(&acc)
     );
+}
+
+/// Append the persistent "just added" nodes as held highlights so they linger
+/// across frames until the next explode replaces the set. The caller adds the
+/// current op's highlights first, so those win the first-match lookup on a shared
+/// index (a node about to receive again shows green, not the held highlight).
+fn push_persisted(hi: &mut Vec<(usize, Hi)>, last_added: &[(usize, i64)]) {
+    for &(idx, amt) in last_added {
+        hi.push((idx, Hi::Received(amt)));
+    }
 }
 
 // --------------------------- Explode ---------------------------------
@@ -295,9 +338,10 @@ fn magnitude(toks: &[Tok]) -> i64 {
 /// Highlight color for a token/node, or its depth heat color when not highlighted.
 fn color(kind: Option<Hi>, depth: usize) -> (u8, u8, u8) {
     match kind {
-        Some(Hi::Target) => (255, 255, 180),   // bright burst
-        Some(Hi::Neighbor) => (120, 255, 140), // green: received a value
-        Some(Hi::Result) => (255, 140, 255),   // magenta: freshly produced
+        Some(Hi::Target) => (255, 255, 180),      // yellow: about to explode/split
+        Some(Hi::Neighbor(_)) => (120, 255, 140), // green: about to receive a value
+        Some(Hi::Received(_)) => (80, 150, 255),  // blue: recently received a value (held)
+        Some(Hi::Result) => (255, 140, 255),      // magenta: freshly produced
         None => heat(depth),
     }
 }
@@ -368,7 +412,12 @@ fn flat_body(toks: &[Tok], highlights: &[(usize, Hi)], out: &mut String) {
         let kind = highlights.iter().find(|(k, _)| *k == i).map(|(_, k)| *k);
         let (r, g, b) = color(kind, d);
         let bold = if kind.is_some() { "\x1b[1m" } else { "" };
-        rows[ri].push_str(&format!("{bold}\x1b[38;2;{r};{g};{b}m{txt}\x1b[0m"));
+        let underline = if matches!(kind, Some(Hi::Received(_))) {
+            "\x1b[4m"
+        } else {
+            ""
+        };
+        rows[ri].push_str(&format!("{bold}{underline}\x1b[38;2;{r};{g};{b}m{txt}\x1b[0m"));
 
         // Record an arrow under this token's first column.
         match kind {
@@ -376,12 +425,15 @@ fn flat_body(toks: &[Tok], highlights: &[(usize, Hi)], out: &mut String) {
                 let glyph = if is_split { '◆' } else { '▲' };
                 marks[ri].push((col, glyph, (255, 255, 150)));
             }
-            Some(Hi::Neighbor) => {
+            Some(Hi::Neighbor(_)) => {
                 let glyph = match min_target {
                     Some(mt) if i < mt => '◀',
                     _ => '▶',
                 };
                 marks[ri].push((col, glyph, (120, 255, 140)));
+            }
+            Some(Hi::Received(_)) => {
+                marks[ri].push((col, '✓', (80, 150, 255)));
             }
             _ => {}
         }
@@ -495,23 +547,29 @@ fn draw(
     let kind = hi.iter().find(|(k, _)| *k == node.tok).map(|(_, k)| *k);
     let (r, g, b) = color(kind, depth);
     let bold = if kind.is_some() { "\x1b[1m" } else { "" };
+    let underline = if matches!(kind, Some(Hi::Received(_))) {
+        "\x1b[4m"
+    } else {
+        ""
+    };
 
     // Role tag appended to the node's line. For an explode, tag each of the two
     // number leaves (not the parent pair node) with "▲ explode".
     let tag = match kind {
-        Some(Hi::Target) if is_split => "  \x1b[1m\x1b[38;2;255;255;150m◆ split\x1b[0m",
-        Some(Hi::Target) if node.value.is_some() => "  \x1b[1m\x1b[38;2;255;255;150m▲ explode\x1b[0m",
-        Some(Hi::Target) => "",
-        Some(Hi::Neighbor) if min_target.is_some_and(|mt| node.tok < mt) => {
-            "  \x1b[1m\x1b[38;2;120;255;140m◀ left add\x1b[0m"
+        Some(Hi::Target) if is_split => "  \x1b[1m\x1b[38;2;255;255;150m◆ split\x1b[0m".to_string(),
+        Some(Hi::Target) if node.value.is_some() => "  \x1b[1m\x1b[38;2;255;255;150m▲ explode\x1b[0m".to_string(),
+        Some(Hi::Target) => String::new(),
+        Some(Hi::Neighbor(v)) if min_target.is_some_and(|mt| node.tok < mt) => {
+            format!("  \x1b[1m\x1b[38;2;120;255;140m◀ left add +{v}\x1b[0m")
         }
-        Some(Hi::Neighbor) => "  \x1b[1m\x1b[38;2;120;255;140m▶ right add\x1b[0m",
-        _ => "",
+        Some(Hi::Neighbor(v)) => format!("  \x1b[1m\x1b[38;2;120;255;140m▶ right add +{v}\x1b[0m"),
+        Some(Hi::Received(v)) => format!("  \x1b[1m\x1b[38;2;80;150;255m✓ +{v} added\x1b[0m"),
+        _ => String::new(),
     };
 
     // Dim gray connectors, then the colored node label, then the role tag.
     out.push_str(&format!(
-        "    \x1b[38;2;90;90;110m{branch}\x1b[0m{bold}\x1b[38;2;{r};{g};{b}m{label}\x1b[0m{tag}\n"
+        "    \x1b[38;2;90;90;110m{branch}\x1b[0m{bold}{underline}\x1b[38;2;{r};{g};{b}m{label}\x1b[0m{tag}\n"
     ));
 
     if let Some((left, right)) = &node.children {
@@ -577,7 +635,7 @@ fn render_both_vertical(toks: &[Tok], header: &str, phase: &str, info: &str, hig
     let mut out = start_frame("Snailfish", header, phase, info, toks);
     flat_body(toks, highlights, &mut out);
     out.push_str(
-        "\n  \x1b[38;2;90;90;110m── tree (top-down) ──   color: explode=yellow · add=green · result=magenta\x1b[0m\n\n",
+        "\n  \x1b[38;2;90;90;110m── tree (top-down) ──   color: explode=yellow · add=green · received=blue(underlined) · result=magenta\x1b[0m\n\n",
     );
     vtree_body(toks, highlights, &mut out);
     end_frame(&out);
@@ -586,12 +644,14 @@ fn render_both_vertical(toks: &[Tok], header: &str, phase: &str, info: &str, hig
 // ------------------------ Vertical (textbook) tree -------------------
 
 type Rgb = (u8, u8, u8);
+/// One canvas cell: a glyph, its optional color, and whether to underline it.
+type Cell = (char, Option<Rgb>, bool);
 const CONNECT_RGB: Rgb = (90, 90, 110); // dim gray for branches
 
 /// A small 2D canvas of colored cells for laying out the top-down tree.
 /// Every row has length `width`; `root` is the column of this subtree's root.
 struct Canvas {
-    rows: Vec<Vec<(char, Option<Rgb>)>>,
+    rows: Vec<Vec<Cell>>,
     width: usize,
     root: usize,
 }
@@ -601,10 +661,12 @@ struct Canvas {
 fn vlayout(node: &Node, depth: usize, hi: &[(usize, Hi)]) -> Canvas {
     let kind = hi.iter().find(|(k, _)| *k == node.tok).map(|(_, k)| *k);
     let rgb = color(kind, depth);
+    // Underline a number that JUST received an exploded value, to make it pop.
+    let ul = matches!(kind, Some(Hi::Received(_)));
 
     let Some((left, right)) = &node.children else {
         let s = node.value.unwrap_or(0).to_string();
-        let row: Vec<(char, Option<Rgb>)> = s.chars().map(|c| (c, Some(rgb))).collect();
+        let row: Vec<Cell> = s.chars().map(|c| (c, Some(rgb), ul)).collect();
         let width = row.len();
         return Canvas {
             rows: vec![row],
@@ -621,22 +683,22 @@ fn vlayout(node: &Node, depth: usize, hi: &[(usize, Hi)]) -> Canvas {
     let right_root = lc.width + GAP + rc.root;
     let parent = (left_root + right_root) / 2;
 
-    let blank = |w: usize| vec![(' ', None); w];
-    let mut rows: Vec<Vec<(char, Option<Rgb>)>> = Vec::new();
+    let blank = |w: usize| vec![(' ', None, false); w];
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
 
     // Row 0: the parent node.
     let mut prow = blank(width);
-    prow[parent] = ('●', Some(rgb));
+    prow[parent] = ('●', Some(rgb), false);
     rows.push(prow);
 
     // Row 1: the brace connecting parent to the two child roots.
     let mut crow = blank(width);
-    crow[left_root] = ('┌', Some(CONNECT_RGB));
-    crow[right_root] = ('┐', Some(CONNECT_RGB));
+    crow[left_root] = ('┌', Some(CONNECT_RGB), false);
+    crow[right_root] = ('┐', Some(CONNECT_RGB), false);
     for c in (left_root + 1)..right_root {
-        crow[c] = ('─', Some(CONNECT_RGB));
+        crow[c] = ('─', Some(CONNECT_RGB), false);
     }
-    crow[parent] = ('┴', Some(CONNECT_RGB));
+    crow[parent] = ('┴', Some(CONNECT_RGB), false);
     rows.push(crow);
 
     // Remaining rows: left and right subtrees side by side.
@@ -674,13 +736,15 @@ fn render_canvas(canvas: &Canvas, indent: &str, out: &mut String) {
                     i += 1;
                 }
                 Some(rgb) => {
+                    let ul = row[i].2;
                     let mut run = String::new();
-                    while i < row.len() && row[i].1 == Some(rgb) {
+                    while i < row.len() && row[i].1 == Some(rgb) && row[i].2 == ul {
                         run.push(row[i].0);
                         i += 1;
                     }
                     let (r, g, b) = rgb;
-                    out.push_str(&format!("\x1b[1m\x1b[38;2;{r};{g};{b}m{run}\x1b[0m"));
+                    let underline = if ul { "\x1b[4m" } else { "" };
+                    out.push_str(&format!("\x1b[1m{underline}\x1b[38;2;{r};{g};{b}m{run}\x1b[0m"));
                 }
             }
         }
