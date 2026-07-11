@@ -15,7 +15,6 @@ use super::tokenizer::{tokenize, Token};
 use super::tree_handler::{clone_tree, parse_tokens, tree_to_list, TreeNode, TreeNodePtr};
 
 fn handle_input(filename: &str) -> (Vec<String>, Vec<Vec<Token>>, Vec<Option<TreeNodePtr>>) {
-    // let (input_lines, tokens_matrix, tree_list) = read_input(filename);
     let file = File::open(filename).expect("Couldn't open input file.");
     let buf = BufReader::new(file);
     let input_lines = buf
@@ -30,6 +29,8 @@ fn handle_input(filename: &str) -> (Vec<String>, Vec<Vec<Token>>, Vec<Option<Tre
         .iter()
         .map(|tokens| parse_tokens(tokens, &mut 0))
         .collect::<Vec<Option<TreeNodePtr>>>();
+
+    info!("Input Tree list length: {} trees", tree_list.len());
 
     for (index, line) in input_lines.iter().enumerate() {
         debug!("[{}] input_lines : {:#?}", index, line);
@@ -58,7 +59,7 @@ fn print_tree(node: &TreeNode, depth: usize) {
 #[warn(dead_code)]
 pub fn do_day_18() {
     do_day_18_part1();
-    // do_day_18_part2();
+    do_day_18_part2();
 }
 
 pub fn do_day_18_part1() {
@@ -68,7 +69,7 @@ pub fn do_day_18_part1() {
     let filename = "input/day_18-sample-1.txt";
     // let filename = "input/day_18-sample-2.txt";
     // let filename = "input/day_18-input.txt";
-    let (_input_lines, _tokens_matrix, tree_list) = handle_input(filename);
+    let (_, _, tree_list) = handle_input(filename);
 
     // Add all numbers sequentially: first + second, then + third, etc.
     if tree_list.is_empty() {
@@ -76,23 +77,24 @@ pub fn do_day_18_part1() {
         return;
     }
 
-    let mut result = tree_list[0].as_ref().unwrap().clone();
-    debug!("tree[0] : {:#?}", result);
-    info!("The 1st tree[0]: {:#?}", tree_to_list(&result));
+    let mut pivot_tree = tree_list[0].as_ref().unwrap().clone();
+    debug!("tree[0] : {:#?}", pivot_tree.borrow());
+    info!("The 1st tree[0]: {:#?}", tree_to_list(&pivot_tree));
 
     for i in 1..tree_list.len() {
-        debug!("Adding tree[{}]...", i);
-        debug!("tree[{}] : {:#?}", i, tree_list[i].as_ref().unwrap());
-        debug!("    Left  [{}]: {:#?}", i, tree_to_list(&result));
+        info!("Adding tree[{}]...", i);
+        debug!("tree[{}] : {:#?}", i, tree_list[i].as_ref().unwrap().borrow());
+        debug!("    Left  [{}]: {:#?}", i, tree_to_list(&pivot_tree));
         debug!("    Right [{}]: {:#?}", i, tree_to_list(tree_list[i].as_ref().unwrap()));
-        result = TreeNode::add(result, tree_list[i].as_ref().unwrap().clone());
-        debug!("    --> Result [{}]: {:#?}", i, tree_to_list(&result));
+        pivot_tree = TreeNode::add(pivot_tree, tree_list[i].as_ref().unwrap().clone());
+        debug!("    --> Result [{}]: {:#?}", i, tree_to_list(&pivot_tree));
     }
-    // info!("Final result: ---------------\n{:#?}", result);
-    info!("Final result as list: {}", tree_to_list(&result));
+    // info!("Final result: ---------------\n{:#?}", pivot_tree);
+    info!("[*] Final result as list: {}", tree_to_list(&pivot_tree));
+    info!("[*] Final result as Tree: {:#?}", pivot_tree.as_ref().borrow());
 
     // Calculate and print magnitude
-    let magnitude = result.borrow().magnitude();
+    let magnitude = pivot_tree.borrow().magnitude();
     info!("Magnitude of final result: {}", magnitude);
 }
 
