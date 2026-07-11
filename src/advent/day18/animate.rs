@@ -635,7 +635,7 @@ fn render_both_vertical(toks: &[Tok], header: &str, phase: &str, info: &str, hig
     let mut out = start_frame("Snailfish", header, phase, info, toks);
     flat_body(toks, highlights, &mut out);
     out.push_str(
-        "\n  \x1b[38;2;90;90;110m── tree (top-down) ──   color: explode=yellow · add=green · received=blue(underlined) · result=magenta\x1b[0m\n\n",
+        "\n  \x1b[38;2;90;90;110m── tree (top-down) ──   color: explode=yellow · add=green(◀/▶) · received=blue ✓ (underlined, held) · result=magenta\x1b[0m\n\n",
     );
     vtree_body(toks, highlights, &mut out);
     end_frame(&out);
@@ -658,7 +658,7 @@ struct Canvas {
 
 /// Lay out `node` as a centered top-down tree. Leaves render their number;
 /// internal nodes render `●`; children sit side by side under a `┌─┴─┐` brace.
-fn vlayout(node: &Node, depth: usize, hi: &[(usize, Hi)]) -> Canvas {
+fn vlayout(node: &Node, depth: usize, hi: &[(usize, Hi)], min_target: Option<usize>) -> Canvas {
     let kind = hi.iter().find(|(k, _)| *k == node.tok).map(|(_, k)| *k);
     let rgb = color(kind, depth);
     // Underline a number that JUST received an exploded value, to make it pop.
@@ -666,18 +666,41 @@ fn vlayout(node: &Node, depth: usize, hi: &[(usize, Hi)]) -> Canvas {
 
     let Some((left, right)) = &node.children else {
         let s = node.value.unwrap_or(0).to_string();
-        let row: Vec<Cell> = s.chars().map(|c| (c, Some(rgb), ul)).collect();
+        let num_w = s.chars().count();
+        let mut row: Vec<Cell> = s.chars().map(|c| (c, Some(rgb), ul)).collect();
+
+        // Marker next to a leaf that is about to receive (green ◀/▶) or has just
+        // received and is holding (blue ✓) an exploded value -- the tree's echo of
+        // the flat view's arrow row. The ✓ lingers across frames (via Hi::Received)
+        // until the next add replaces the set, so the last value's landing spot
+        // stays visible while the rest of the reduction plays out.
+        match kind {
+            Some(Hi::Neighbor(_)) => {
+                let glyph = match min_target {
+                    Some(mt) if node.tok < mt => '◀',
+                    _ => '▶',
+                };
+                row.push((' ', None, false));
+                row.push((glyph, Some((120, 255, 140)), false));
+            }
+            Some(Hi::Received(_)) => {
+                row.push((' ', None, false));
+                row.push(('✓', Some((80, 150, 255)), false));
+            }
+            _ => {}
+        }
+
         let width = row.len();
         return Canvas {
             rows: vec![row],
             width,
-            root: width / 2,
+            root: num_w / 2, // keep the parent brace pointing at the number, not the marker
         };
     };
 
-    let lc = vlayout(left, depth + 1, hi);
-    let rc = vlayout(right, depth + 1, hi);
-    const GAP: usize = 2;
+    let lc = vlayout(left, depth + 1, hi, min_target);
+    let rc = vlayout(right, depth + 1, hi, min_target);
+    const GAP: usize = 3; // spacing between sibling subtrees; widened to give the ◀/▶/✓ markers room
     let width = lc.width + GAP + rc.width;
     let left_root = lc.root;
     let right_root = lc.width + GAP + rc.root;
@@ -754,8 +777,11 @@ fn render_canvas(canvas: &Canvas, indent: &str, out: &mut String) {
 
 /// Append the top-down tree view to `out`.
 fn vtree_body(toks: &[Tok], highlights: &[(usize, Hi)], out: &mut String) {
+    // Leftmost exploding-pair token, so a receiving leaf knows whether the value
+    // arrived from its right (◀ left add) or its left (▶ right add).
+    let min_target = highlights.iter().filter(|(_, k)| *k == Hi::Target).map(|(i, _)| *i).min();
     let root = build(toks, &mut 0);
-    let canvas = vlayout(&root, 0, highlights);
+    let canvas = vlayout(&root, 0, highlights, min_target);
     render_canvas(&canvas, "    ", out);
     out.push('\n');
 }
