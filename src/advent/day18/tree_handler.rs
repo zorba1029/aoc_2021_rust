@@ -6,13 +6,61 @@ use super::tokenizer::Token;
 
 pub(crate) type TreeNodePtr = Rc<RefCell<TreeNode>>;
 
-#[derive(Debug)]
 pub(crate) struct TreeNode {
     pub(crate) value: Option<i32>,
     pub(crate) left_child: Option<TreeNodePtr>,
     pub(crate) right_child: Option<TreeNodePtr>,
 }
 
+// Debug helper: print an `Option` as its inner value alone (no `Some(...)`),
+// and `None` as `Null`.
+struct OrNull<T>(Option<T>);
+impl<T: std::fmt::Debug> std::fmt::Debug for OrNull<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(v) => v.fmt(f),
+            None => f.write_str("Null"),
+        }
+    }
+}
+
+// A node paired with its tree level, so each node header can be tagged `[NN]`
+// (root = 0, children one deeper). `fmt` can't take a depth argument, so we carry
+// it in this wrapper and recurse through it. Print with `{:#?}`.
+struct LeveledNode<'a>(&'a TreeNode, usize);
+impl std::fmt::Debug for LeveledNode<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let node = self.0;
+        let lvl = self.1;
+        let mut s = f.debug_struct(&format!("[{lvl:02}]"));
+        s.field("value", &OrNull(node.value));
+        // Skip empty child slots (None) entirely to keep the tree compact.
+        if let Some(left) = &node.left_child {
+            s.field("left", &ChildNode(left, lvl + 1));
+        }
+        if let Some(right) = &node.right_child {
+            s.field("right", &ChildNode(right, lvl + 1));
+        }
+        s.finish()
+    }
+}
+
+// A present child, recursing one level deeper (None children are skipped by the
+// parent). Borrowing the RefCell forwards Debug to TreeNode, so no `RefCell {..}`.
+struct ChildNode<'a>(&'a TreeNodePtr, usize);
+impl std::fmt::Debug for ChildNode<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        LeveledNode(&self.0.borrow(), self.1).fmt(f)
+    }
+}
+
+// Custom Debug: nested, `Some` stripped, `None` -> `Null`, and each node header
+// tagged with its tree level `[NN]` (root = 0). Delegates to LeveledNode at level 0.
+impl std::fmt::Debug for TreeNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        LeveledNode(self, 0).fmt(f)
+    }
+}
 // 패턴 1: 리프 노드 (Leaf Node)
 // TreeNode {
 //     value: Some(42),      // ✅ 숫자 값
