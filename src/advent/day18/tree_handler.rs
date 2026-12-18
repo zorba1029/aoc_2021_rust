@@ -185,8 +185,7 @@ impl TreeNode {
                 return (true, Some(l), Some(r));
             }
         }
-        // depth < 4 인 경우 재귀적으로 탐색 - 즉, 현재 level에서 다음 level로 (depth + 1) 이동
-        // else {
+        // 위에서 폭발하지 않았으면 재귀적으로 탐색 - 즉, 현재 level에서 다음 level로 (depth + 1) 이동
         // 1. 왼쪽 자식을 먼저 재귀 호출
         if let (true, l, r) = left_child.borrow_mut().explode(depth + 1) {
             // 오른쪽 형제 노드의 가장 왼쪽 숫자에 r을 더함
@@ -208,7 +207,6 @@ impl TreeNode {
             }
             return (true, None, r);
         }
-        // }
 
         (false, None, None)
     }
